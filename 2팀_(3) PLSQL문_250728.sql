@@ -1,0 +1,1255 @@
+--○ SID_TO_NAME
+-- SID와 COURSE_ID를 넣으면 중도탈락리스트에 있을 경우 '(중도탈락)이름'이, 
+-- 없을 경우 '이름'이 반환되는 함수
+CREATE OR REPLACE FUNCTION SID_TO_NAME
+(
+  V_SID			IN VARCHAR2	--학생ID
+, V_COURSE_ID 	IN VARCHAR2	--개설과정ID
+)
+RETURN VARCHAR2
+IS
+	V_RESULT	VARCHAR2(50);
+	V_C_SID	 	VARCHAR2(20);
+	V_NAME		VARCHAR2(40);
+	V_CNT		NUMBER;
+BEGIN
+	--STUDENT에서 이름 받아오기
+	SELECT NAME INTO V_NAME
+	FROM STUDENT
+	WHERE SID = V_SID;
+	
+	--COURSE_STUDENT에서 C_SID 받아오기
+	SELECT C_SID INTO V_C_SID
+	FROM COURSE_STUDENT
+	WHERE SID = V_SID
+	  AND COURSE_ID = V_COURSE_ID;
+	
+	--FAILED_STUDENT에서 조회하기
+	SELECT COUNT(*) INTO V_CNT
+	FROM FAILED_STUDENT
+	WHERE C_SID = V_C_SID;
+    
+	IF V_CNT > 0
+        THEN V_RESULT := V_NAME || '(중도탈락)';
+    ELSE
+        V_RESULT := V_NAME;
+	END IF;
+
+	RETURN V_RESULT;
+END;
+
+
+--○ ID_TO_ROLL
+-- ID를 넣으면 'ADMIN', 'PROFESSOR', 'STUDENT'가 반환되는 함수(권한확인에 사용)
+CREATE OR REPLACE FUNCTION ID_TO_ROLL
+(
+	V_ID	ADMIN.AID%TYPE
+)
+RETURN
+	VARCHAR2
+IS
+	V_RESULT	VARCHAR2(10);
+BEGIN
+	SELECT *	INTO V_RESULT
+	FROM
+	(
+		SELECT 'ADMIN'
+		FROM ADMIN
+		WHERE AID = V_ID
+		UNION ALL
+		SELECT 'PROFESSOR'
+		FROM PROFESSOR
+		WHERE PID = V_ID
+		UNION ALL
+		SELECT 'STUDENT'
+		FROM STUDENT
+		WHERE SID = V_ID
+	)T;
+
+	RETURN V_RESULT;
+END;
+
+
+
+--○ SEQ_FAILED_TYPE
+-- FAILED_TYPE의 NUM 용 시퀀스
+--==>> 2팀_더미데이터.sql
+
+
+
+--○ SEQ_FAILED_STUDENT
+-- FAILED_STUDENT의 NUM 용 시퀀스
+--==>> PRC_FAILED_STUDENT_INSERT에서 확인
+
+
+
+--○PRC_ADMIN_INSERT
+-- 관리자 이름, PW 만 입력하면 AID가 자동 생성됨
+-- 이때, 프로시저 내에서 이름 앞에 (퇴사)가 붙은 채로 작성하려고 하면 예외처리
+CREATE OR REPLACE PROCEDURE PRC_ADMIN_INSERT
+(
+	V_NAME	IN ADMIN.NAME%TYPE	-- 관리자 이름
+  , V_PW	IN ADMIN.PW%TYPE	-- 관리자 비밀번호
+)
+IS
+	V_AID	ADMIN.AID%TYPE;
+	V_NUM	VARCHAR2(10);
+	V_TODAY	VARCHAR2(20);
+BEGIN
+	-- V_NAME 확인
+	IF (SUBSTR(V_NAME, 1, 4) = '(퇴사)')
+		THEN RAISE_APPLICATION_ERROR(-20101, '이름 입력에 오류가 있습니다.');
+	END IF;
+	
+	-- V_TODAY 만들기
+	V_TODAY := TO_CHAR(SYSDATE, 'YYMMDD');
+	
+	-- V_NUM 조회하기
+	SELECT LPAD(COUNT(*) + 1, 3, '0') INTO V_NUM
+	FROM ADMIN
+	WHERE SUBSTR(AID, 2, 6) = V_TODAY;
+
+	-- AID 만들기
+	V_AID := REPLACE(('A' || V_TODAY || V_NUM), ' ', '');
+	
+	-- INSERT 하기
+	INSERT INTO ADMIN(AID, NAME, PW) VALUES (V_AID, V_NAME, V_PW);
+	
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+--○ PRC_PROFESSOR_INSERT
+-- 교수자 등록 - 교수자 이름, 주민등록번호 만 입력하면 PID가 자동 생성됨
+-- 이때, 프로시저 내에서 이름 앞에 (퇴사)가 붙은 채로 작성하려고 하면 예외처리
+-- 주민등록번호 유효성검사 진행
+CREATE OR REPLACE PROCEDURE PRC_PROFESSOR_INSERT
+(
+	V_NAME	IN PROFESSOR.NAME%TYPE	-- 교수 이름
+  , V_SSN	IN PROFESSOR.SSN%TYPE	-- 교수 주민번호
+)
+IS
+	V_PID	PROFESSOR.PID%TYPE;
+	V_NUM	VARCHAR2(10);
+	V_TODAY	VARCHAR2(20);
+	-- 주민번호 유효성 검사를 위한 변수선언
+	V_ARRAY	VARCHAR2(20);
+	-- 주민번호 유효성 검사를 위한 복사
+	V_VSSN	VARCHAR2(20);
+	-- 누적합변수
+	V_TOTAL	NUMBER;
+BEGIN
+	---------------------더미데이터 입력시에는
+	---------------------이부분을 주석처리하고
+	---------------------컴파일했다가 되돌려놓기
+	-- V_VSSN 설정
+	V_VSSN := SUBSTR(REPLACE(V_SSN, '-' , ''), 1, 12);
+	
+	-- V_ARRAY 설정
+	V_ARRAY := '234567892345';
+	
+	-- V_TOTAL 초기화
+	V_TOTAL := 0;
+	
+	-- V_VSSN 곱셈처리
+	FOR i IN 1..12 LOOP
+		V_TOTAL := (TO_NUMBER(SUBSTR(V_VSSN, i, 1)) * TO_NUMBER(SUBSTR(V_ARRAY, i, 1))) + V_TOTAL;
+	END LOOP;
+	
+	V_TOTAL := 11 - (MOD(V_TOTAL, 11));
+	V_TOTAL := MOD(V_TOTAL, 10);
+	
+	-- 유효성검사 후 에러처리
+	IF (TO_NUMBER(SUBSTR(V_SSN, 14)) != V_TOTAL)
+		THEN RAISE_APPLICATION_ERROR(-20102, '주민등록번호에 오류가 있습니다.');
+	END IF;
+	---------------------더미데이터 입력시에는
+	---------------------이부분을 주석처리하고
+	---------------------컴파일했다가 되돌려놓기
+	
+	-- V_NAME 확인 후 에러처리
+	IF (SUBSTR(V_NAME, 1, 4) = '(퇴사)')
+		THEN RAISE_APPLICATION_ERROR(-20101, '이름 입력에 오류가 있습니다.');
+	END IF;
+	
+	-- V_TODAY 만들기
+	V_TODAY := TO_CHAR(SYSDATE, 'YYMMDD');
+	
+	-- V_NUM 조회하기
+	SELECT LPAD(COUNT(*) + 1, 3, '0') INTO V_NUM
+	FROM PROFESSOR
+	WHERE SUBSTR(PID, 2, 6) = V_TODAY;
+
+	-- PID 만들기
+	V_PID := REPLACE(('P' || V_TODAY || V_NUM), ' ', '');
+	
+	-- INSERT 하기
+	INSERT INTO PROFESSOR(PID, NAME, SSN) VALUES (V_PID, V_NAME, V_SSN);
+	
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+
+--○ PRC_PROFESSOR_UPDATE
+-- 관리자가 가능한 것 - 이름, SSN, PW, TEL
+-- 교수가 가능한 것 - TEL, PW
+-- SSN이랑 TEL이 맞는 형식인지 확인을 해야함
+-- 주민등록번호 유효성 검사 PRC_STUDENT_INSERT 참고
+-- PRC_STUDENT_UPDATE 참고
+CREATE OR REPLACE PROCEDURE PRC_PROFESSOR_UPDATE
+( A_USER_ID IN VARCHAR2
+, A_ID      IN PROFESSOR.PID%TYPE
+, A_NAME    IN PROFESSOR.NAME%TYPE  DEFAULT NULL
+, A_SSN     IN PROFESSOR.SSN%TYPE   DEFAULT NULL
+, A_PW      IN PROFESSOR.PW%TYPE    DEFAULT NULL
+, A_TEL     IN PROFESSOR.TEL%TYPE   DEFAULT NULL
+)
+IS
+    V_ROLL   VARCHAR2(10);
+    V_NAME  PROFESSOR.NAME%TYPE;
+    V_SSN   PROFESSOR.SSN%TYPE;
+    V_PW    PROFESSOR.PW%TYPE;
+    V_TEL   PROFESSOR.TEL%TYPE;
+    V_ARRAY	VARCHAR2(20);
+    V_TOTAL	NUMBER;
+    V_SUBJECT_COUNT NUMBER;
+BEGIN
+    V_ROLL := ID_TO_ROLL(A_USER_ID);
+    SELECT NAME, SSN, PW, TEL
+    INTO V_NAME, V_SSN, V_PW, V_TEL
+    FROM PROFESSOR
+    WHERE PID = A_ID;
+    IF (V_ROLL = 'PROFESSOR') THEN
+        IF (A_NAME IS NOT NULL OR A_SSN IS NOT NULL) THEN
+            RAISE_APPLICATION_ERROR(-20205, '이름과 주민번호는 수정할 수 없습니다.');
+        END IF;
+        V_PW := NVL(A_PW, V_PW);
+        V_TEL := NVL(A_TEL, V_TEL);
+        UPDATE PROFESSOR
+        SET PW = V_PW, TEL = V_TEL
+        WHERE PID = A_ID;
+    ELSIF (V_ROLL = 'ADMIN') THEN
+        -- (1) 이름에 "(퇴사)"가 포함되면 강의 중 여부 체크
+        IF A_NAME LIKE '%(퇴사)%' THEN
+            SELECT COUNT(*) INTO V_SUBJECT_COUNT
+            FROM SUBJECT
+            WHERE PID = A_ID AND ENDDATE > SYSDATE;
+            IF V_SUBJECT_COUNT > 0 THEN
+                RAISE_APPLICATION_ERROR(-20206, '진행 중인 강의가 있어 (퇴사) 표기를 할 수 없습니다.');
+            END IF;
+        END IF;
+        -- (2) 주민등록번호 유효성 검사
+        IF (A_SSN IS NOT NULL) THEN
+            V_ARRAY := REPLACE(A_SSN, '-', '');
+            V_TOTAL := 0;
+            DECLARE
+                WEIGHTS SYS.OdciNumberList := SYS.OdciNumberList(2,3,4,5,6,7,8,9,2,3,4,5);
+            BEGIN
+                FOR i IN 1..12 LOOP
+                    V_TOTAL := V_TOTAL + TO_NUMBER(SUBSTR(V_ARRAY, i, 1)) * WEIGHTS(i);
+                END LOOP;
+            END;
+            V_TOTAL := 11 - MOD(V_TOTAL, 11);
+            V_TOTAL := MOD(V_TOTAL, 10);
+            IF TO_NUMBER(SUBSTR(V_ARRAY, 13, 1)) != V_TOTAL THEN
+                RAISE_APPLICATION_ERROR(-20203, '유효하지 않은 주민번호입니다.');
+            END IF;
+        END IF;
+        V_NAME := NVL(A_NAME, V_NAME);
+        V_SSN := NVL(A_SSN, V_SSN);
+        V_PW := NVL(A_PW, V_PW);
+        V_TEL := NVL(A_TEL, V_TEL);
+        UPDATE PROFESSOR
+        SET NAME = V_NAME, SSN = V_SSN, PW = V_PW, TEL = V_TEL
+        WHERE PID = A_ID;
+    ELSE
+        RAISE_APPLICATION_ERROR(-20113, '잘못된 사용자입니다.');
+    END IF;
+	
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+--○PRC_STUDENT_INSERT
+-- 학생 등록 - 학생 이름, 주민등록번호 만 입력하면 SID가 자동 생성됨
+-- 이때, 프로시저 내에서 이름 앞에 (탈퇴)가 붙은 채로 작성하려고 하면 예외처리
+-- 주민등록번호 유효성검사 진행
+CREATE OR REPLACE PROCEDURE PRC_STUDENT_INSERT
+(
+	V_NAME	IN STUDENT.NAME%TYPE
+  , V_SSN	IN STUDENT.SSN%TYPE
+)
+IS
+	V_SID	STUDENT.SID%TYPE;
+	V_NUM	VARCHAR2(10);
+	V_TODAY	VARCHAR2(20);
+	-- 주민번호 유효성 검사를 위한 변수선언
+	V_ARRAY	VARCHAR2(20);
+	-- 주민번호 유효성 검사를 위한 복사
+	V_VSSN	VARCHAR2(20);
+	-- 누적합변수
+	V_TOTAL	NUMBER;
+BEGIN
+	---------------------더미데이터 입력시에는
+	---------------------이부분을 주석처리하고
+	---------------------컴파일했다가 되돌려놓기
+	-- V_VSSN 설정
+	V_VSSN := SUBSTR(REPLACE(V_SSN, '-' , ''), 1, 12);
+	
+	-- V_ARRAY 설정
+	V_ARRAY := '234567892345';
+	
+	-- V_TOTAL 초기화
+	V_TOTAL := 0;
+	
+	-- V_VSSN 곱셈처리
+	FOR i IN 1..12 LOOP
+		V_TOTAL := (TO_NUMBER(SUBSTR(V_VSSN, i, 1)) * TO_NUMBER(SUBSTR(V_ARRAY, i, 1))) + V_TOTAL;
+	END LOOP;
+	
+	V_TOTAL := 11 - (MOD(V_TOTAL, 11));
+	V_TOTAL := MOD(V_TOTAL, 10);
+	
+	-- 유효성검사 후 에러처리
+	IF (TO_NUMBER(SUBSTR(V_SSN, 14)) != V_TOTAL)
+		THEN RAISE_APPLICATION_ERROR(-20102, '주민등록번호에 오류가 있습니다.');
+	END IF;
+	---------------------더미데이터 입력시에는
+	---------------------이부분을 주석처리하고
+	---------------------컴파일했다가 되돌려놓기
+	
+	-- V_NAME 확인 후 에러처리
+	IF (SUBSTR(V_NAME, 1, 4) = '(탈퇴)')
+		THEN RAISE_APPLICATION_ERROR(-20101, '이름 입력에 오류가 있습니다.');
+	END IF;
+	
+	-- V_TODAY 만들기
+	V_TODAY := TO_CHAR(SYSDATE, 'YYMMDD');
+	
+	-- V_NUM 조회하기
+	SELECT LPAD(COUNT(*) + 1, 3, '0') INTO V_NUM
+	FROM STUDENT
+	WHERE SUBSTR(SID, 2, 6) = V_TODAY;
+
+	-- SID 만들기
+	V_SID := REPLACE(('S' || V_TODAY || V_NUM), ' ', '');
+	
+	-- INSERT 하기
+	INSERT INTO STUDENT(SID, NAME, SSN) VALUES (V_SID, V_NAME, V_SSN);
+	
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+
+--○ PRC_STUDENT_UPDATE
+-- 관리자가 가능한 것 - 이름, SSN, PW, TEL
+-- 학생이 가능한 것 - TEL, PW
+-- 주민등록번호 유효성 검사
+CREATE OR REPLACE PROCEDURE PRC_STUDENT_UPDATE
+(  V_USER_ID     IN VARCHAR2 
+,  V_STUDENT_ID  IN STUDENT.SID%TYPE
+,  V_USER_NAME   IN STUDENT.NAME%TYPE DEFAULT NULL
+,  V_SSN         IN STUDENT.SSN%TYPE  DEFAULT NULL
+,  V_PW          IN STUDENT.PW%TYPE  DEFAULT NULL
+,  V_TEL         IN STUDENT.TEL%TYPE DEFAULT NULL
+)
+IS
+    V_ROLL     VARCHAR(20);
+    
+    S_USER_NAME  STUDENT.NAME%TYPE;
+    S_SSN     STUDENT.SSN%TYPE;
+    S_PW      STUDENT.PW%TYPE;
+    S_TEL     STUDENT.TEL%TYPE;
+    
+    -- 주민번호
+    V_ARRAY	VARCHAR2(20);
+    V_TOTAL	NUMBER;
+BEGIN
+
+    V_ROLL := ID_TO_ROLL(V_USER_ID);       --경진 언니가 만든 함수 활용 (학생/ 관리자 아이디 구분?)
+    
+    SELECT NAME, SSN, PW, TEL
+    INTO S_USER_NAME, S_SSN, S_PW, S_TEL
+    FROM STUDENT
+    WHERE SID = V_STUDENT_ID;
+    
+    -- 권한이 관리자일 경우
+    IF (V_ROLL = 'ADMIN') THEN
+        IF(V_SSN IS NOT NULL) THEN  
+                V_ARRAY := REPLACE(V_SSN, '-', '');
+            V_TOTAL := 0;
+
+            -- 주민번호 앞 12자리 가중치 배열
+            DECLARE
+                WEIGHTS SYS.OdciNumberList := SYS.OdciNumberList(2,3,4,5,6,7,8,9,2,3,4,5);
+            BEGIN
+                FOR i IN 1..12 LOOP
+                    V_TOTAL := V_TOTAL + TO_NUMBER(SUBSTR(V_ARRAY, i, 1)) * WEIGHTS(i);
+                END LOOP;
+            END;
+
+            V_TOTAL := 11 - MOD(V_TOTAL, 11);
+            V_TOTAL := MOD(V_TOTAL, 10);
+
+            -- 마지막 자리와 비교
+            IF TO_NUMBER(SUBSTR(V_ARRAY, 13, 1)) != V_TOTAL THEN
+                RAISE_APPLICATION_ERROR(-20102, '주민등록번호에 오류가 있습니다.');
+            END IF;
+        END IF;
+        
+        S_USER_NAME := NVL(V_USER_NAME,S_USER_NAME);
+        S_SSN       := NVL(V_SSN, S_SSN);
+        S_PW        := NVL(V_PW, S_PW);
+        S_TEL       := NVL(V_TEL, S_TEL);
+    
+    -- 권한이 학생일 경우
+    ELSIF (V_ROLL = 'STUDENT') THEN
+    
+        IF(V_USER_NAME IS NOT NULL OR V_SSN IS NOT NULL) THEN
+            RAISE_APPLICATION_ERROR(-20304, '이름과 주민번호는 수정할 수 없습니다.');
+        END IF;  
+        S_PW := NVL(V_PW, S_PW);
+        S_TEL := NVL(V_TEL, S_TEL);
+    ELSE 
+            RAISE_APPLICATION_ERROR(-20113, '잘못된 사용자입니다.'); 
+        
+    END IF;
+    
+    UPDATE STUDENT
+    SET  NAME = S_USER_NAME , SSN = S_SSN, PW = S_PW, TEL = S_TEL
+    WHERE SID =V_STUDENT_ID;
+
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+
+--○ PRC_COURSE_INSERT
+-- 과정명, 과정기간(시작 연월일, 끝 연월일), 강의실 정보을 입력하면
+-- 나머지 정보가 등록되는 프로시저
+-- 강의실정보를 입력할 때 그 기간동안 이미 사용중인 강의실이면 사용 못하도록
+-- COURSE_ID는 자동부여
+CREATE OR REPLACE PROCEDURE PRC_COURSE_INSERT
+( V_C_CODE      IN COURSE.C_CODE%TYPE
+, V_STARTDATE   IN COURSE.STARTDATE%TYPE
+, V_ENDDATE     IN COURSE.ENDDATE%TYPE
+, V_ROOM_ID     IN COURSE.ROOM_ID%TYPE
+)
+IS
+    V_COURSE_ID    COURSE.COURSE_ID%TYPE;
+    
+    --중복을 확인할 변수
+    V_COUNT     NUMBER := 0;
+BEGIN
+    --강의실 사용 제한
+    SELECT COUNT(*) INTO V_COUNT
+    FROM COURSE
+    WHERE ROOM_ID = V_ROOM_ID
+      AND (V_STARTDATE < ENDDATE AND V_ENDDATE > STARTDATE);
+    
+    
+    IF (V_COUNT > 0)
+        THEN RAISE_APPLICATION_ERROR(-20103, '이미 사용중인 강의실입니다.');
+    END IF;
+    
+    
+	--V_COURSE_ID만들기
+	V_COURSE_ID := 'O' || V_C_CODE || '_' || TO_CHAR(V_STARTDATE, 'YYMMDD');
+
+    INSERT INTO COURSE(COURSE_ID, C_CODE, STARTDATE,ENDDATE, ROOM_ID)
+    VALUES(V_COURSE_ID, V_C_CODE, V_STARTDATE, V_ENDDATE, V_ROOM_ID);
+
+	-- 커밋
+	COMMIT;            
+END;
+
+
+--○ PRC_COURSE_UPDATE
+-- 과정기간, 강의실 ID만 수정할 수 있도록 함
+-- 과정기간 수정할 때 이미 등록된 과정중에 강의실 사용이 겹치게 되면 안되도록
+CREATE OR REPLACE PROCEDURE PRC_COURSE_UPDATE
+( P_COURSE_ID   IN COURSE.COURSE_ID%TYPE
+, P_STARTDATE   IN COURSE.STARTDATE%TYPE    DEFAULT NULL
+, P_ENDDATE     IN COURSE.ENDDATE%TYPE      DEFAULT NULL
+, P_ROOM_ID     IN COURSE.ROOM_ID%TYPE      DEFAULT NULL
+)
+IS
+    -- 값이 NULL일 경우 대체하는 변수
+    V_STARTDATE     COURSE.STARTDATE%TYPE;
+    V_ENDDATE       COURSE.ENDDATE%TYPE;
+    V_ROOM_ID       COURSE.ROOM_ID%TYPE;
+    
+    -- 중복을 확인할 변수
+    V_COUNT     NUMBER := 0;
+BEGIN
+    -- 기존 값 조회
+    SELECT STARTDATE, ENDDATE, ROOM_ID
+    INTO V_STARTDATE, V_ENDDATE, V_ROOM_ID
+    FROM COURSE
+    WHERE COURSE_ID = P_COURSE_ID;
+    
+    -- 값 대체
+    V_STARTDATE := NVL(P_STARTDATE, V_STARTDATE);
+    V_ENDDATE := NVL(P_ENDDATE, V_ENDDATE);
+    V_ROOM_ID := NVL(P_ROOM_ID, V_ROOM_ID);
+    
+    
+    -- 날짜가 겹치는지 확인
+    SELECT COUNT(*) INTO V_COUNT
+    FROM COURSE
+    WHERE ROOM_ID = V_ROOM_ID
+      AND COURSE_ID != P_COURSE_ID
+      AND (V_STARTDATE < ENDDATE AND V_ENDDATE > STARTDATE);
+    
+       
+    IF (V_COUNT > 0)
+        THEN RAISE_APPLICATION_ERROR(-20104, '중복되는 날짜가 있습니다.');
+    END IF;
+    
+       
+    -- UPDATE 쿼리문 작성
+    UPDATE COURSE
+    SET STARTDATE = V_STARTDATE
+      , ENDDATE = V_ENDDATE
+      , ROOM_ID = V_ROOM_ID
+    WHERE COURSE_ID = P_COURSE_ID;
+
+	-- 커밋
+	COMMIT; 
+END;
+
+
+
+
+
+--○ PRC_SUBJECT_INSERT
+-- 과정명, 과목명, 과목 기간(시작 연월일, 끝 연월일), 
+-- 교재 명, 교수자 명을 입력하면 나머지 정보가 등록되는 프로시저
+-- 폐강된 과정에는(COURSE_ID 앞에 (!)가 붙어있음) INSERT가 불가능하도록 함
+-- 담당 교수자가 기간에 강의를 진행중이면 INSERT가 불가능하도록 함
+-- 교재가 과목이랑 연결되어 있는데 안맞으면 안됨
+-- 과목 기간이 과정 기간 안에 포함되어 있어야 하고, 
+-- 과정 안에 포함되어 있는 다른 과목의 과목기간과 겹치면 안됨
+CREATE OR REPLACE PROCEDURE PRC_SUBJECT_INSERT 
+( V_COURSE_ID     IN SUBJECT.COURSE_ID%TYPE
+, V_S_CODE		  IN SUBJECT.S_CODE%TYPE
+, V_PID           IN SUBJECT.PID%TYPE
+, V_STARTDATE     IN SUBJECT.STARTDATE%TYPE
+, V_ENDDATE       IN SUBJECT.ENDDATE%TYPE
+, V_BOOK_ID       IN SUBJECT.BOOK_ID%TYPE
+)
+IS
+	V_SUBJECT_ID 	SUBJECT.SUBJECT_ID%TYPE;
+    V_COURSE_COUNT  NUMBER := 0;            -- 과정명 확인
+    V_PID_COUNT     NUMBER := 0;            -- 강의중인 교수자 확인
+    V_COURSE_START  COURSE.STARTDATE%TYPE;  -- 과정 시작일
+    V_COURSE_END    COURSE.ENDDATE%TYPE;    -- 과정 종료일
+    V_SUBJECT_COUNT NUMBER := 0;            -- 과목기간 확인
+	V_COUNT			NUMBER;
+	V_BOOK_SCODE 	TEXTBOOK.S_CODE%TYPE;
+BEGIN
+	-- 과정명이 올바르지 않을 경우(오타, 폐강된 과정)
+    SELECT COUNT(*) INTO V_COURSE_COUNT
+    FROM COURSE
+    WHERE COURSE_ID = V_COURSE_ID;
+    
+    IF (V_COURSE_COUNT < 1)
+        THEN RAISE_APPLICATION_ERROR(-20107, '과정명이 올바르지 않습니다.');
+    END IF;
+	
+	IF (SUBSTR(V_COURSE_ID, 1, 3) = '(!)')
+		THEN RAISE_APPLICATION_ERROR(-20117, '폐강된 과목입니다.');
+	END IF;
+      
+    -- 교수자가 해당기간에 강의를 진행중일 경우
+    SELECT COUNT(*) INTO V_PID_COUNT
+    FROM SUBJECT
+    WHERE PID = V_PID
+      AND (V_STARTDATE < ENDDATE AND V_ENDDATE > STARTDATE);
+    
+    IF (V_PID_COUNT > 0)
+        THEN RAISE_APPLICATION_ERROR(-20108, '해당 교수자는 해당 기간에 이미 강의 중입니다.');
+    END IF;
+
+    -- 퇴사한 교수 확인
+    IF (SUBSTR(V_PID, 1, 3) = '(!)')
+	THEN RAISE_APPLICATION_ERROR('-20119', '퇴사한 교수의 ID입니다.');
+    END IF;
+
+    -- 과목 기간이 과정 기간 안에 포함되는지 확인
+    SELECT STARTDATE, ENDDATE INTO V_COURSE_START, V_COURSE_END
+    FROM COURSE
+    WHERE COURSE_ID = V_COURSE_ID;
+    
+    IF (V_STARTDATE < V_COURSE_START AND V_ENDDATE > V_COURSE_START)
+        THEN RAISE_APPLICATION_ERROR(-20109, '과목 기간은 과정 기간 내에 있어야 합니다.');
+    END IF;
+    
+    -- 과정 안에 포함되어 있는 다른 과목들과의 기간이 겹치는지 확인
+    SELECT COUNT(*) INTO V_SUBJECT_COUNT
+    FROM SUBJECT
+    WHERE COURSE_ID = V_COURSE_ID
+      AND (V_STARTDATE < ENDDATE AND V_ENDDATE > STARTDATE);
+    
+    IF (V_SUBJECT_COUNT > 0)
+        THEN RAISE_APPLICATION_ERROR(-20110, '해당 과정 내에 과목 기간이 겹치는 다른 과목이 존재합니다.');
+    END IF;
+	
+	-- 교재의 S_CODE 확인
+	SELECT S_CODE INTO V_BOOK_SCODE 
+	FROM TEXTBOOK 
+	WHERE BOOK_ID = V_BOOK_ID;
+	
+	-- 입력된 과목의 S_CODE와 교재의 S_CODE 비교
+	IF V_S_CODE != V_BOOK_SCODE THEN
+		RAISE_APPLICATION_ERROR(-20207, '과목과 교재의 S_CODE가 일치하지 않습니다.');
+	END IF;
+	
+	
+    
+	-- SUBJECT_ID 생성
+	SELECT COUNT(*) INTO V_COUNT
+	FROM SUBJECT
+	WHERE COURSE_ID = V_COURSE_ID;
+	
+	V_SUBJECT_ID := 'OS_' || REPLACE(V_COURSE_ID, '_', '') || LPAD(V_COUNT + 1, 3, '0');
+   
+    -- INSERT 쿼리문 작성
+    INSERT INTO SUBJECT(SUBJECT_ID, COURSE_ID, S_CODE, PID, STARTDATE, ENDDATE, BOOK_ID) 
+    VALUES(V_SUBJECT_ID, V_COURSE_ID, V_S_CODE, V_PID, V_STARTDATE, V_ENDDATE, V_BOOK_ID);
+        
+        
+	-- 커밋
+	COMMIT; 
+END;
+
+
+
+
+--○PRC_SUBJECT_UPDATE
+-- 교수자ID, 과목기간, 교재코드를 수정할 수 있도록 함.
+-- 담당 교수자가 기간에 강의를 진행중이면 UPDATE가 불가능하도록 함
+-- 과목기간이 과정 기간안에 포함되어 있어야함
+-- 교재가 과목이랑 연결되어 있는데 안맞으면 안됨
+-- 과목 기간이 과정 기간 안에 포함되어 있어야 하고, 
+-- 과정 안에 포함되어 있는 다른 과목의 과목기간과 겹치면 안됨
+-- 권한이 매니저면 교수자 ID, 과목기간, 교재코드를 수정할 수 있고 
+-- 권한이 교수면 배점만 수정할 수 있어야 함
+CREATE OR REPLACE PROCEDURE PRC_SUBJECT_UPDATE
+(
+    A_USER_ID    IN VARCHAR2,
+    A_SUBJECT_ID IN SUBJECT.SUBJECT_ID%TYPE,
+    A_PID        IN SUBJECT.PID%TYPE         DEFAULT NULL,
+    A_STARTDATE  IN SUBJECT.STARTDATE%TYPE   DEFAULT NULL,
+    A_ENDDATE    IN SUBJECT.ENDDATE%TYPE     DEFAULT NULL,
+    A_BOOK_ID    IN SUBJECT.BOOK_ID%TYPE     DEFAULT NULL,
+    A_CHULSUK    IN SUBJECT.CHULSUK%TYPE     DEFAULT NULL,
+    A_SILGI      IN SUBJECT.SILGI%TYPE       DEFAULT NULL,
+    A_PILGI      IN SUBJECT.PILGI%TYPE       DEFAULT NULL
+)
+IS
+    V_ROLE        VARCHAR2(10);
+    V_PID         SUBJECT.PID%TYPE;
+    V_STARTDATE   SUBJECT.STARTDATE%TYPE;
+    V_ENDDATE     SUBJECT.ENDDATE%TYPE;
+    V_BOOK_ID     SUBJECT.BOOK_ID%TYPE;
+    V_CHULSUK     SUBJECT.CHULSUK%TYPE;
+    V_SILGI       SUBJECT.SILGI%TYPE;
+    V_PILGI       SUBJECT.PILGI%TYPE;
+    V_TOTAL       NUMBER;
+    V_S_CODE      SUBJECT.S_CODE%TYPE;
+    V_BOOK_SCODE  TEXTBOOK.S_CODE%TYPE;
+    V_IS_CONFLICT NUMBER;
+    V_COURSE_START SUBJECT.STARTDATE%TYPE;
+    V_COURSE_END   SUBJECT.ENDDATE%TYPE;
+BEGIN
+
+    -- 폐강 과목 예외 처리
+    IF A_SUBJECT_ID LIKE '(!)%' THEN
+        RAISE_APPLICATION_ERROR(-20202, '폐강된 과목은 수정할 수 없습니다.');
+    END IF;
+
+    -- 기존 과목 정보 로드
+    SELECT PID, STARTDATE, ENDDATE, BOOK_ID, CHULSUK, SILGI, PILGI
+    INTO V_PID, V_STARTDATE, V_ENDDATE, V_BOOK_ID, V_CHULSUK, V_SILGI, V_PILGI
+    FROM SUBJECT
+    WHERE SUBJECT_ID = A_SUBJECT_ID;
+
+    --경진언니 함수
+    V_ROLE := ID_TO_ROLL(A_USER_ID);
+
+
+    -- 6. 권한에 따른 처리
+    
+	--  교수의 경우 배점만 수정 가능
+    IF V_ROLE = 'PROFESSOR' THEN
+        --금지된 항목 수정 시 예외
+        IF A_PID IS NOT NULL OR A_STARTDATE IS NOT NULL OR A_ENDDATE IS NOT NULL OR A_BOOK_ID IS NOT NULL THEN
+            RAISE_APPLICATION_ERROR(-20210, '교수자는 배점(CHULSUK, SILGI, PILGI) 외 항목은 수정할 수 없습니다.');
+        END IF;
+        --세 항목 모두 입력 필요(예외처리 하나만 입력, 두개만 입력)
+        IF A_CHULSUK IS NULL OR A_SILGI IS NULL OR A_PILGI IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20211, '교수자는 배점(CHULSUK, SILGI, PILGI)을 모두 입력해야 합니다.');
+        END IF;
+        --배점 총합 100 확인
+        V_TOTAL := A_CHULSUK + A_SILGI + A_PILGI;
+        IF V_TOTAL != 100 THEN
+            RAISE_APPLICATION_ERROR(-20201, '출석, 실기, 필기의 합은 반드시 100이어야 합니다.');
+        END IF;
+        --교수자: 배점만 업데이트
+        UPDATE SUBJECT
+        SET CHULSUK = A_CHULSUK,
+            SILGI   = A_SILGI,
+            PILGI   = A_PILGI
+        WHERE SUBJECT_ID = A_SUBJECT_ID;
+		
+	-- 관리자의 경우
+    ELSIF V_ROLE = 'ADMIN' THEN
+        -- 관리자는 배점 수정 금지, 이외의 정보 수정 가능
+        IF A_CHULSUK IS NOT NULL OR A_SILGI IS NOT NULL OR A_PILGI IS NOT NULL THEN
+            RAISE_APPLICATION_ERROR(-20212, '관리자는 배점(CHULSUK, SILGI, PILGI)을 수정할 수 없습니다.');
+        END IF;
+        -- 시작일 < 종료일 검사
+        IF A_STARTDATE IS NOT NULL AND A_ENDDATE IS NOT NULL AND A_STARTDATE > A_ENDDATE THEN
+            RAISE_APPLICATION_ERROR(-20206, '과목 시작일은 종료일보다 앞서야 합니다.');
+        END IF;
+		-- 과정 기간 내 과목 기간 포함 여부 확인
+		SELECT C.STARTDATE, C.ENDDATE
+		INTO V_COURSE_START, V_COURSE_END
+		FROM COURSE C
+		JOIN SUBJECT S ON C.COURSE_ID = S.COURSE_ID
+		WHERE S.SUBJECT_ID = A_SUBJECT_ID;
+		IF (NVL(A_STARTDATE, V_STARTDATE) < V_COURSE_START OR NVL(A_ENDDATE, V_ENDDATE) > V_COURSE_END) THEN
+			RAISE_APPLICATION_ERROR(-20206, '과목 기간은 과정 기간 내에 포함되어야 합니다.');
+		END IF;
+		--교재확인
+        IF A_BOOK_ID IS NOT NULL THEN
+            BEGIN
+                SELECT S_CODE INTO V_S_CODE FROM SUBJECT WHERE SUBJECT_ID = A_SUBJECT_ID;
+                SELECT S_CODE INTO V_BOOK_SCODE FROM TEXTBOOK WHERE BOOK_ID = A_BOOK_ID;
+                IF V_S_CODE != V_BOOK_SCODE THEN
+                    RAISE_APPLICATION_ERROR(-20207, '과목과 교재의 S_CODE가 일치하지 않습니다.');
+                END IF;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN
+                    RAISE_APPLICATION_ERROR(-20208, '존재하지 않는 교재입니다.');
+            END;
+        END IF;
+		--퇴사한 교수 확인
+		IF (SUBSTR(V_PID, 1, 3) = '(!)')
+		THEN RAISE_APPLICATION_ERROR('-20119', '퇴사한 교수의 ID입니다.');
+		END IF;
+		-- 과목일정확인
+        SELECT COUNT(*) INTO V_IS_CONFLICT
+        FROM SUBJECT
+        WHERE COURSE_ID = (SELECT COURSE_ID FROM SUBJECT WHERE SUBJECT_ID = A_SUBJECT_ID)
+          AND SUBJECT_ID != A_SUBJECT_ID
+          AND (NVL(A_STARTDATE, V_STARTDATE) <= ENDDATE)
+          AND (NVL(A_ENDDATE, V_ENDDATE) >= STARTDATE);
+        IF V_IS_CONFLICT > 0 THEN
+            RAISE_APPLICATION_ERROR(-20209, '과목 일정이 다른 과목과 겹칩니다.');
+        END IF;
+		
+		-- UPDATE
+        UPDATE SUBJECT
+        SET PID       = NVL(A_PID, V_PID),
+            STARTDATE = NVL(A_STARTDATE, V_STARTDATE),
+            ENDDATE   = NVL(A_ENDDATE, V_ENDDATE),
+            BOOK_ID   = NVL(A_BOOK_ID, V_BOOK_ID)
+        WHERE SUBJECT_ID = A_SUBJECT_ID;
+    ELSE
+        RAISE_APPLICATION_ERROR(-20113, '수정 권한이 없는 사용자입니다.');
+    END IF;
+
+	-- 커밋
+	COMMIT; 
+END;
+
+
+
+
+
+
+--○ TRG_SUBJECT_GRADE_CHECK
+-- SUBJECT 테이블에서 CHULSUK + SILGI + PILGI의 합이 100이 되도록
+CREATE OR REPLACE TRIGGER TRG_SUBJECT_GRADE_CHECK
+        BEFORE UPDATE ON SUBJECT 
+        FOR EACH ROW
+BEGIN
+    -- 필기/실기/출석이 수정된 경우에만 체크
+    IF :NEW.CHULSUK != :OLD.CHULSUK OR
+       :NEW.SILGI  != :OLD.SILGI  OR
+       :NEW.PILGI    != :OLD.PILGI
+    THEN
+        IF NVL(:NEW.CHULSUK, 0) + 
+           NVL(:NEW.SILGI, 0) + 
+           NVL(:NEW.PILGI, 0) != 100
+        THEN
+            RAISE_APPLICATION_ERROR(-20201, '출석 + 실기 + 필기의 합이 100이어야 합니다.');
+        END IF;
+    END IF;
+END;
+
+
+
+
+--○ PRC_COURSE_DELETE
+-- 페강으로 인해 COURSE_ID를 수정하는 경우에는(맨앞에 (!) 추가)
+-- 데이터 무결성 문제로 인해 프로시저를 사용해서 업데이트를 할 필요가 있음
+-- SUBJECT와 COURSE_STUDENT안에 있는 COURSE_ID도 한꺼번에 수정
+CREATE OR REPLACE PROCEDURE PRC_COURSE_DELETE
+(V_COURSE_ID    COURSE.COURSE_ID%TYPE)
+IS
+    V_COUNT             NUMBER := 0;
+    V_CANCEL_COURSE     COURSE.COURSE_ID%TYPE;
+    V_C_CODE			COURSE.C_CODE%TYPE;
+	V_STARTDATE			COURSE.STARTDATE%TYPE;
+	V_ENDDATE			COURSE.ENDDATE%TYPE;
+	V_ROOM_ID			COURSE.ROOM_ID%TYPE;
+	V_DATE_CREATED		COURSE.DATE_CREATED%TYPE;
+	V_LAST_UPDATED		COURSE.LAST_UPDATED%TYPE;
+BEGIN
+    -- 수강학생이 5명 미만일 경우 폐강처리(COURSE_ID앞에 (!)추가)
+    SELECT COUNT(*) INTO V_COUNT
+    FROM COURSE_STUDENT
+    WHERE COURSE_ID = V_COURSE_ID;
+	
+	IF (V_COUNT >= 5)
+        THEN RAISE_APPLICATION_ERROR(-20105, '폐강 과목이 아닙니다.');
+    END IF;
+    
+    V_CANCEL_COURSE := '(!)'||V_COURSE_ID;
+    
+	SELECT C_CODE, STARTDATE, ENDDATE, ROOM_ID , DATE_CREATED, LAST_UPDATED
+	INTO V_C_CODE, V_STARTDATE, V_ENDDATE, V_ROOM_ID, V_DATE_CREATED, V_LAST_UPDATED
+	FROM COURSE
+	WHERE COURSE_ID = V_COURSE_ID;
+	
+	INSERT INTO COURSE(COURSE_ID, C_CODE, STARTDATE, ENDDATE, ROOM_ID, DATE_CREATED, LAST_UPDATED)
+	VALUES(V_CANCEL_COURSE, V_C_CODE, V_STARTDATE, V_ENDDATE, V_ROOM_ID, V_DATE_CREATED, V_LAST_UPDATED);
+	
+    UPDATE COURSE_STUDENT
+    SET COURSE_ID = V_CANCEL_COURSE
+	  , C_SID = '(!)' || C_SID
+    WHERE COURSE_ID = V_COURSE_ID;
+             
+    UPDATE SUBJECT
+    SET COURSE_ID = V_CANCEL_COURSE
+	  , SUBJECT_ID = '(!)' || SUBJECT_ID
+    WHERE COURSE_ID = V_COURSE_ID;
+             
+    DELETE
+	FROM COURSE
+	WHERE COURSE_ID = V_COURSE_ID;
+
+    COMMIT;
+    
+	-- 예외처리
+	EXCEPTION
+    WHEN OTHERS THEN ROLLBACK;
+END;
+
+
+
+--○ PRC_COURSE_STUDENT_INSERT
+-- 과정에 학생 등록
+-- SID와 COURSE_ID만 입력하더라도 C_SID가 자동으로 입력
+-- (탈퇴)학생은 추가할 수 없도록
+-- 과정 기간이 지난 과정에는 추가할 수 없도록
+CREATE OR REPLACE PROCEDURE PRC_COURSE_STUDENT_INSERT
+(	V_SID		COURSE_STUDENT.SID%TYPE
+,	V_COURSE_ID	COURSE_STUDENT.COURSE_ID%TYPE
+)
+IS
+	V_COUNT		NUMBER;
+	V_NAME 		STUDENT.NAME%TYPE;
+	V_C_SID		COURSE_STUDENT.C_SID%TYPE;
+	V_STARTDATE	DATE;
+BEGIN
+	-- 과정 수강 인원 확인
+	SELECT COUNT(*) INTO V_COUNT
+	FROM COURSE_STUDENT
+	WHERE COURSE_ID = V_COURSE_ID;
+
+	IF (V_COUNT > 20)
+		THEN RAISE_APPLICATION_ERROR('-20118', '수강신청인원이 초과되었습니다.');
+	END IF;
+
+	-- 과정 기간 확인
+	SELECT STARTDATE INTO V_STARTDATE
+	FROM COURSE
+	WHERE COURSE_ID = V_COURSE_ID;
+	
+	IF (V_STARTDATE < SYSDATE)
+		THEN RAISE_APPLICATION_ERROR('-20111', '접수 종료된 강의입니다.');
+	END IF;
+
+	-- 탈퇴 학생 처리
+	SELECT NAME INTO V_NAME
+	FROM STUDENT
+	WHERE SID = V_SID;
+	
+	IF (SUBSTR(V_NAME, 1, 4) = '(탈퇴)')
+		THEN RAISE_APPLICATION_ERROR('-20112', '탈퇴한 회원입니다.');
+	END IF;
+	
+	-- V_C_SID 구하기
+	V_C_SID := REPLACE((SUBSTR(V_SID, 2) || REPLACE(SUBSTR(V_COURSE_ID, 4), '0', '')), '_', '');
+	
+	-- INSERT
+	INSERT INTO COURSE_STUDENT(C_SID, SID, COURSE_ID) VALUES(V_C_SID, V_SID, V_COURSE_ID);
+	
+	-- 커밋
+	COMMIT;
+END;
+
+
+
+--○ PRC_SCORE_INSERT
+-- 자신이 강의한 과목에 대해서 ENDDATE가 지난 과목을 입력할 수 있음
+-- 수강학생들의 이름은 자동으로 입력되어 있고, 중도탈락 학생은 제외됨
+-- 출결, 실기, 필기를 개개인마다 입력해줘야 함
+-- 과목에 (폐강) 처리가 되어 있으면 성적 입력을 할 수 없도록 처리해야 함
+-- 배점과 점수가 조건이 맞지 않을 경우 예외처리
+-- 무조건 양수의 값으로...아닐 경우 예외처리
+CREATE OR REPLACE PROCEDURE PRC_SCORE_INSERT
+( V_C_SID       SCORE.C_SID%TYPE
+, V_SUBJECT_ID  SCORE.SUBJECT_ID%TYPE
+, V_CHULSUK     SCORE.CHULSUK%TYPE
+, V_SILGI       SCORE.SILGI%TYPE
+, V_PILGI       SCORE.PILGI%TYPE
+)
+IS
+	V_COUNT			NUMBER;
+    -- SCORE_ID 부여에 필요한 변수
+    V_NUM           NUMBER := 0;
+    V_SCORE_ID      SCORE.SCORE_ID%TYPE;  -- 성적관리 자동부여
+    
+    V_ENDDATE       SUBJECT.ENDDATE%TYPE; -- 과목의 ENDDATE
+    V_FAILED_COUNT  NUMBER;               -- 중도탈락 학생 여부
+	V_FAILED_DATE	DATE;				  -- 중도탈락날짜
+	
+	V_NAME			STUDENT.NAME%TYPE;
+    
+    -- 배점
+    V_SUB_CHULSUK   SUBJECT.CHULSUK%TYPE;
+    V_SUB_SILGI     SUBJECT.SILGI%TYPE;
+    V_SUB_PILGI     SUBJECT.PILGI%TYPE;
+    
+BEGIN
+
+    -- 과목이 ENDDATE가 지난 과목만 입력 가능
+    SELECT ENDDATE INTO V_ENDDATE
+    FROM SUBJECT
+    WHERE SUBJECT_ID = V_SUBJECT_ID;
+    
+    IF (V_ENDDATE > SYSDATE)
+        THEN RAISE_APPLICATION_ERROR(-20206, '성적입력기간이 아닙니다.');
+    END IF;
+
+    -- 중도탈락 학생 제외
+    SELECT COUNT(*) INTO V_FAILED_COUNT
+    FROM FAILED_STUDENT
+    WHERE C_SID = V_C_SID;
+	
+    IF (V_FAILED_COUNT > 0)
+		THEN SELECT DATE_CREATED INTO V_FAILED_DATE
+			 FROM FAILED_STUDENT
+			 WHERE C_SID = V_C_SID;
+			 IF (V_FAILED_DATE < V_ENDDATE)
+				 THEN RAISE_APPLICATION_ERROR(-20207, '중도탈락 학생은 성적을 입력할 수 없습니다.');
+			 END IF;
+    END IF;
+	
+	-- 탈퇴 학생 제외
+	SELECT NAME INTO V_NAME
+	FROM STUDENT S
+	JOIN COURSE_STUDENT CS ON CS.SID = S.SID
+	WHERE C_SID = V_C_SID;
+	
+	IF (SUBSTR(V_NAME, 1, 4) = '(탈퇴)')
+		THEN RAISE_APPLICATION_ERROR(-20112, '탈퇴한 회원입니다.');
+	END IF;
+    
+	-- C_SID 중복 확인
+	SELECT COUNT(*) INTO V_COUNT
+	FROM SCORE
+	WHERE C_SID = V_C_SID
+	  AND SUBJECT_ID = V_SUBJECT_ID;
+	
+	IF (V_COUNT > 0)
+		THEN RAISE_APPLICATION_ERROR(-20208, '성적을 중복 입력할 수 없습니다.');
+	END IF;
+
+    -- 배점과 점수가 조건이 맞지 않을 경우 예외처리
+    SELECT CHULSUK, SILGI, PILGI INTO V_SUB_CHULSUK, V_SUB_SILGI, V_SUB_PILGI
+    FROM SUBJECT
+    WHERE SUBJECT_ID = V_SUBJECT_ID;
+    
+    IF (V_CHULSUK > V_SUB_CHULSUK OR V_SILGI > V_SUB_SILGI OR V_PILGI > V_SUB_PILGI)
+        THEN RAISE_APPLICATION_ERROR(-20203, '배점 내에서 입력바랍니다.');
+    END IF;
+    
+    -- 무조건 양수의 값으로...아닐 경우 예외처리
+    IF (V_CHULSUK < 0 OR V_SILGI < 0 OR V_PILGI < 0)
+        THEN RAISE_APPLICATION_ERROR(-20204, '성적입력은 0점 이상부터 가능합니다.');
+    END IF;
+	
+		
+    -- 성적 관리 코드 자동부여
+    -- 형식 : W_YYMMDD_001
+    -- V_NUM 조회
+	SELECT LPAD(COUNT(*) + 1, 3, '0') INTO V_NUM
+	FROM SCORE
+	WHERE SUBSTR(SCORE_ID, 3, 6) = TO_CHAR(SYSDATE, 'YYMMDD');
+    
+    V_SCORE_ID := 'W_' || TO_CHAR(SYSDATE, 'YYMMDD') || '_' || V_NUM;
+	
+    
+    -- INSERT 쿼리문 작성
+    INSERT INTO SCORE(SCORE_ID,C_SID, SUBJECT_ID, CHULSUK, SILGI, PILGI)
+    VALUES(V_SCORE_ID,V_C_SID, V_SUBJECT_ID, V_CHULSUK, V_SILGI, V_PILGI);
+    
+    COMMIT;
+    
+END;
+
+
+
+
+--○ PRC_SCORE_UPDATE
+-- 자신이 강의한 과목에 대해서 ENDDATE가 지난 과목을 수정할 수 있음
+-- 수강학생들의 이름은 자동으로 입력되어 있고, 중도탈락 학생은 제외됨
+-- 출결, 실기, 필기를 개개인마다 입력해줘야 함
+-- 과목에 (폐강) 처리가 되어 있으면 성적 입력을 할 수 없도록 처리해야 함
+-- 배점과 점수가 조건이 맞지 않을 경우 예외처리
+-- 무조건 양수의 값으로...아닐 경우 예외처리
+CREATE OR REPLACE PROCEDURE PRC_SCORE_UPDATE
+( V_SCORE_ID    SCORE.SCORE_ID%TYPE
+, V_SUBJECT_ID  SCORE.SUBJECT_ID%TYPE
+, V_CHULSUK     SCORE.CHULSUK%TYPE
+, V_SILGI       SCORE.SILGI%TYPE
+, V_PILGI       SCORE.PILGI%TYPE
+)
+IS
+    V_C_SID         SCORE.C_SID%TYPE;
+    V_FAILED_COUNT  NUMBER;               -- 중도탈락 학생 여부
+        
+    -- 배점
+    V_SUB_CHULSUK   SUBJECT.CHULSUK%TYPE;
+    V_SUB_SILGI     SUBJECT.SILGI%TYPE;
+    V_SUB_PILGI     SUBJECT.PILGI%TYPE;
+BEGIN
+    -- 중도탈락 학생 제외
+    SELECT C_SID INTO V_C_SID
+    FROM SCORE
+    WHERE SCORE_ID = V_SCORE_ID;
+    
+    SELECT COUNT(*) INTO V_FAILED_COUNT
+    FROM FAILED_STUDENT
+    WHERE C_SID = V_C_SID;
+    
+    IF (V_FAILED_COUNT > 0)
+        THEN RAISE_APPLICATION_ERROR(-20207, '중도탈락 학생은 성적을 입력할 수 없습니다.');
+    END IF;
+    
+    
+    -- 배점과 점수가 조건이 맞지 않을 경우 예외처리
+    SELECT CHULSUK, SILGI, PILGI INTO V_SUB_CHULSUK, V_SUB_SILGI, V_SUB_PILGI
+    FROM SUBJECT
+    WHERE SUBJECT_ID = V_SUBJECT_ID;
+    
+    IF (V_CHULSUK > V_SUB_CHULSUK OR V_SILGI > V_SUB_SILGI OR V_PILGI > V_SUB_PILGI)
+        THEN RAISE_APPLICATION_ERROR(-20203, '배점 내에서 입력바랍니다.');
+    END IF;
+    
+    -- 무조건 양수의 값으로...아닐 경우 예외처리
+    IF (V_CHULSUK < 0 OR V_SILGI < 0 OR V_PILGI < 0)
+        THEN RAISE_APPLICATION_ERROR(-20204, '성적입력은 0점 이상부터 가능합니다.');
+    END IF;
+    
+    
+    -- UPDATE 쿼리문 작성
+    UPDATE SCORE
+    SET CHULSUK = V_CHULSUK
+      , SILGI = V_SILGI
+      , PILGI = V_PILGI
+    WHERE SCORE_ID = V_SCORE_ID;
+    
+    COMMIT;
+
+END;
+
+
+
+--○ PRC_FAILED_STUDENT_INSERT
+-- C_SID, TYPE만 입력시 NUM, DATE_CREATED는 자동으로 입력되도록.
+-- 단, TYPE에 0을 입력 시 MEMO도 NOT NULL이어야 함
+-- NUM에는 SEQ_FAILED_TYPE.NEXTVAL
+-- NUM용 SEQUENCE
+CREATE SEQUENCE SEQ_FAILED_STUDENT
+START WITH 1
+INCREMENT BY 1	
+NOMAXVALUE 
+NOCACHE;
+
+CREATE OR REPLACE PROCEDURE PRC_FAILED_STUDENT_INSERT
+(
+    V_C_SID   IN FAILED_STUDENT.C_SID%TYPE,
+    V_TYPE    IN FAILED_STUDENT.TYPE%TYPE,
+    V_MEMO    IN FAILED_STUDENT.MEMO%TYPE DEFAULT NULL,
+    V_DATE_CREATED  IN FAILED_STUDENT.DATE_CREATED%TYPE
+)
+IS
+BEGIN
+    IF V_C_SID IS NULL OR V_TYPE IS NULL OR V_DATE_CREATED IS NULL THEN
+        RAISE_APPLICATION_ERROR(-20300, '학생아이디와 중도탈락사유와 중도탈락 날짜는 반드시 입력되어야 합니다.');
+    END IF;
+	
+    IF V_TYPE = 0 AND V_MEMO IS NULL THEN
+        RAISE_APPLICATION_ERROR(-20300, '비고를 넣어주세요.');
+    END IF;
+	
+	INSERT INTO FAILED_STUDENT(NUM,C_SID, TYPE, MEMO, DATE_CREATED)
+	VALUES(SEQ_FAILED_STUDENT.NEXTVAL,V_C_SID, V_TYPE, V_MEMO, V_DATE_CREATED);
+
+    
+    COMMIT;
+END;
+
+
+
+--○ TRG_SCORE_DATE_CHECK 
+CREATE OR REPLACE TRIGGER TRG_SCORE_DATE_CHECK
+BEFORE UPDATE ON SCORE
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
+
+
+--○ TRG_PROFESSOR_DATE_CHECK 
+CREATE OR REPLACE TRIGGER TRG_PROFESSOR_DATE_CHECK
+BEFORE UPDATE ON PROFESSOR
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
+
+
+--○ TRG_ADMIN_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_ADMIN_DATE_CHECK
+BEFORE UPDATE ON ADMIN
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
+
+
+--○ TRG_STUDENT_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_STUDENT_DATE_CHECK
+BEFORE UPDATE ON STUDENT
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
+
+
+--○ TRG_COURSE_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_COURSE_DATE_CHECK
+BEFORE UPDATE ON COURSE
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
+
+
+--○ TRG_COURSE_STUDENT_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_COURSE_STUDENT_DATE_CHECK
+BEFORE UPDATE ON COURSE_STUDENT
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+END;
+
+
+
+--○ TRG_FAILED_STUDENT_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_FAILED_STUDENT_DATE_CHECK
+BEFORE UPDATE ON FAILED_STUDENT
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+END;
+
+
+
+--○ TRG_SUBJECT_DATE_CHECK
+CREATE OR REPLACE TRIGGER TRG_SUBJECT_DATE_CHECK
+BEFORE UPDATE ON SUBJECT
+FOR EACH ROW
+BEGIN
+    -- DATE_CREATED 수정 시 오류 발생
+    IF :OLD.DATE_CREATED != :NEW.DATE_CREATED THEN
+        RAISE_APPLICATION_ERROR(-20116, '등록일은 수정할 수 없습니다.');
+    END IF;
+
+    -- LAST_UPDATED는 항상 SYSDATE로 갱신
+    :NEW.LAST_UPDATED := SYSDATE;
+END;
+
